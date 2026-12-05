@@ -89,35 +89,8 @@ public sealed class JsonFilePeerRepository : IPeerRepository
     {
         ValidateNoDuplicates(peers, storePath);
 
-        var directory = Path.GetDirectoryName(storePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        // Atomic write: write to a temp file in the same directory, then rename over the
-        // target. A crash mid-write leaves the temp file, never a half-written store.json.
-        var tempPath = storePath + $".tmp-{Guid.NewGuid():N}";
         var json = JsonSerializer.Serialize(peers, SerializerOptions);
-
-        await File.WriteAllTextAsync(tempPath, json, cancellationToken);
-
-        try
-        {
-            File.Move(tempPath, storePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try { File.Delete(tempPath); } catch { /* best-effort cleanup */ }
-            }
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(storePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        await Security.SecureFile.WriteAllTextAsync(storePath, json, cancellationToken);
 
         _logger.LogInformation("Saved peer registry with {Count} peer(s) to {Path}", peers.Count, storePath);
     }

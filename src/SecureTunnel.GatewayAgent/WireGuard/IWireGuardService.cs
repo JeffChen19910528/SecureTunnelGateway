@@ -15,4 +15,7 @@ public interface IWireGuardService
     Task<CommandExecutionResult> RestartAsync(string interfaceName, CancellationToken cancellationToken = default);
     Task<string> ShowAsync(string interfaceName, CancellationToken cancellationToken = default);
     Task<string> CheckHandshakeAsync(string interfaceName, CancellationToken cancellationToken = default);
+
+    /// <summary>Applies the peer set of a written wg-quick config to the running interface without taking it down.</summary>
+    Task<CommandExecutionResult> SyncAsync(string interfaceName, string configPath, CancellationToken cancellationToken = default);
 }

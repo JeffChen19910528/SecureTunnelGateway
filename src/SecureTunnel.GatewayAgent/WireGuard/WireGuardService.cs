@@ -99,6 +99,30 @@ public sealed class WireGuardService : IWireGuardService
         return await StartAsync(interfaceName, cancellationToken);
     }
 
+    public async Task<CommandExecutionResult> SyncAsync(string interfaceName, string configPath, CancellationToken cancellationToken = default)
+    {
+        // `wg syncconf` takes the plain wg format: drop the keys only wg-quick understands. (What `wg-quick strip`
+        // does, but that only reads /etc/wireguard.) The temporary file holds the private key, so it is 0600.
+        string[] wgQuickOnly = ["Address", "SaveConfig", "Table", "DNS", "MTU"];
+        var lines = await File.ReadAllLinesAsync(configPath, cancellationToken);
+        var stripped = string.Join('\n', lines.Where(l => !wgQuickOnly.Contains(l.Split('=')[0].Trim()))) + "\n";
+        var syncPath = configPath + ".sync";
+        try
+        {
+            await Security.SecureFile.WriteAllTextAsync(syncPath, stripped, cancellationToken);
+            return await _executor.ExecuteAsync(new CommandExecutionRequest
+            {
+                Command = "wg",
+                Arguments = new[] { "syncconf", interfaceName, syncPath },
+                Timeout = TimeSpan.FromSeconds(60)
+            }, cancellationToken);
+        }
+        finally
+        {
+            File.Delete(syncPath);
+        }
+    }
+
     public async Task<string> ShowAsync(string interfaceName, CancellationToken cancellationToken = default)
     {
         var result = await _executor.ExecuteAsync(new CommandExecutionRequest
@@ -141,7 +165,8 @@ public sealed class WireGuardService : IWireGuardService
         {
             Command = "wg-quick",
             Arguments = new[] { action, interfaceName },
-            Timeout = TimeSpan.FromSeconds(20)
+            // wg-quick up can be slow with thousands of peers.
+            Timeout = TimeSpan.FromSeconds(120)
         }, cancellationToken);
 
         if (result.ExitCode == -1)

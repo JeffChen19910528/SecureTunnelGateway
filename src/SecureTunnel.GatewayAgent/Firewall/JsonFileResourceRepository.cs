@@ -73,32 +73,8 @@ public sealed class JsonFileResourceRepository : IResourceRepository
     {
         ValidateNoDuplicates(resources, storePath);
 
-        var directory = Path.GetDirectoryName(storePath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        var tempPath = storePath + $".tmp-{Guid.NewGuid():N}";
         var json = JsonSerializer.Serialize(resources, SerializerOptions);
-        await File.WriteAllTextAsync(tempPath, json, cancellationToken);
-
-        try
-        {
-            File.Move(tempPath, storePath, overwrite: true);
-        }
-        finally
-        {
-            if (File.Exists(tempPath))
-            {
-                try { File.Delete(tempPath); } catch { /* best-effort */ }
-            }
-        }
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(storePath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-        }
+        await Security.SecureFile.WriteAllTextAsync(storePath, json, cancellationToken);
 
         _logger.LogInformation("Saved resource registry with {Count} resource(s) to {Path}", resources.Count, storePath);
     }

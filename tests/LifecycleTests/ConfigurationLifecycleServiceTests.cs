@@ -194,6 +194,45 @@ public sealed class ConfigurationLifecycleServiceTests : IDisposable
         Assert.Empty(_mock.Invocations);
     }
 
+    [Fact]
+    public async Task ApplyAsync_PeerSetChangeOnRunningInterface_SyncsWithoutRestart()
+    {
+        Assert.True((await _lifecycle.ApplyAsync(_config, "v1", dryRun: false)).Success);
+        await _peerService.AddAsync(_config, "Alice", ValidKey(1), null, null, dryRun: false);
+        _mock.Invocations.Clear();
+
+        var second = await _lifecycle.ApplyAsync(_config, "v2", dryRun: false);
+
+        Assert.True(second.Success);
+        Assert.Contains(_mock.Invocations, i => i.Command == "wg" && i.Arguments.Contains("syncconf"));
+        Assert.DoesNotContain(_mock.Invocations, i => i.Command == "wg-quick");
+    }
+
+    [Fact]
+    public async Task ApplyAsync_SyncFails_FallsBackToRestart()
+    {
+        Assert.True((await _lifecycle.ApplyAsync(_config, "v1", dryRun: false)).Success);
+        var wg = _mock.Handlers["wg"];
+        _mock.Handlers["wg"] = req => req.Arguments.Contains("syncconf") ? MockSystemCommandExecutor.Failure(1, "boom") : wg(req);
+        _mock.Invocations.Clear();
+
+        var second = await _lifecycle.ApplyAsync(_config, "v2", dryRun: false);
+
+        Assert.True(second.Success);
+        Assert.Contains(_mock.Invocations, i => i.Command == "wg-quick" && i.Arguments.Contains("up"));
+    }
+
+    [Fact]
+    public async Task PeerAdd_Concurrently_NoUpdateIsLost()
+    {
+        var results = await Task.WhenAll(Enumerable.Range(1, 20).Select(i =>
+            Task.Run(() => _peerService.AddAsync(_config, $"peer {i}", ValidKey(i), null, null, dryRun: false))));
+
+        Assert.All(results, r => Assert.True(r.Success, r.Message));
+        var peers = await _peerService.ListAsync(_config);
+        Assert.Equal(20, peers.Select(p => p.AssignedVpnIp).Distinct().Count());
+    }
+
     // --- Rollback ---
 
     [Fact]

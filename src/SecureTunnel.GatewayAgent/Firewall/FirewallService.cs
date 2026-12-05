@@ -43,7 +43,8 @@ public sealed class FirewallService : IFirewallService
         var result = await _executor.ExecuteAsync(new CommandExecutionRequest
         {
             Command = "nft",
-            Arguments = new[] { "list", "table", "inet", "securetunnel" },
+            // Presence check only: listing one chain does not dump every set element.
+            Arguments = new[] { "list", "chain", "inet", "securetunnel", "forward" },
             Timeout = TimeSpan.FromSeconds(10)
         }, cancellationToken);
 
@@ -92,7 +93,7 @@ public sealed class FirewallService : IFirewallService
         {
             Command = "nft",
             Arguments = arguments,
-            Timeout = TimeSpan.FromSeconds(20)
+            Timeout = TimeSpan.FromSeconds(60)
         }, cancellationToken);
 
         if (result.ExitCode == -1)

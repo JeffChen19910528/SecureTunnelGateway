@@ -319,6 +319,28 @@ public sealed class BackupServiceTests : IDisposable
         return (config, configPath, create.ArchivePath!);
     }
 
+    [Fact]
+    public async Task BackupAndRestore_IncludeHistoryPayloadFiles()
+    {
+        var config = TestConfigurationFactory.CreateValid();
+        var configPath = WriteFile("gateway.yaml", "gatewayId: test");
+        SetIsolatedPaths(config);
+        config.ConfigurationHistoryPath = WriteFile("history.json", "{}");
+        var payloadDirectory = config.ConfigurationHistoryPath + ".d";
+        _tempPaths.Add(payloadDirectory);
+        Directory.CreateDirectory(payloadDirectory);
+        var payload = Path.Combine(payloadDirectory, new string('a', 64) + ".json");
+        await File.WriteAllTextAsync(payload, "{\"marker\":1}");
+
+        var create = await _service.CreateAsync(config, configPath, null, dryRun: false);
+        Assert.True(create.Success);
+        File.Delete(payload);
+        var restore = await _service.RestoreAsync(config, configPath, create.ArchivePath!, dryRun: false);
+
+        Assert.True(restore.Success, restore.Message);
+        Assert.Equal("{\"marker\":1}", await File.ReadAllTextAsync(payload));
+    }
+
     private void SetIsolatedPaths(Models.GatewayConfiguration config)
     {
         config.PeerStorePath = TempPath();

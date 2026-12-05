@@ -33,6 +33,8 @@ public sealed class PeerService : IPeerService
 
     public async Task<PeerOperationResult> AddAsync(GatewayConfiguration config, string name, string publicKey, string? description, string? requestedVpnIp, bool dryRun, CancellationToken cancellationToken = default)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.PeerStorePath, cancellationToken);
+
         var issues = new List<ValidationIssue>();
 
         if (string.IsNullOrWhiteSpace(name) || name.Length > 100 || name.Any(char.IsControl))
@@ -138,6 +140,8 @@ public sealed class PeerService : IPeerService
         CancellationToken cancellationToken,
         PeerStatus? idempotentFrom = null)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.PeerStorePath, cancellationToken);
+
         List<Peer> peers;
         try
         {

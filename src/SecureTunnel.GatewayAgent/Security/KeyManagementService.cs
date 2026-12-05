@@ -110,15 +110,10 @@ public sealed class KeyManagementService : IKeyManagementService
 
         try
         {
-            var directory = Path.GetDirectoryName(privateKeyPath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
-            await File.WriteAllTextAsync(privateKeyPath, privateKey.Reveal() + Environment.NewLine, cancellationToken);
+            await SecureFile.WriteAllTextAsync(privateKeyPath, privateKey.Reveal() + Environment.NewLine, cancellationToken);
             ApplyOwnerOnlyPermissions(privateKeyPath);
 
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(publicKeyPath))!);
             await File.WriteAllTextAsync(publicKeyPath, publicKey + Environment.NewLine, cancellationToken);
         }
         catch (Exception ex)

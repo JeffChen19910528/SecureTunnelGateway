@@ -152,6 +152,14 @@ public sealed class ConfigurationLifecycleService : IConfigurationLifecycleServi
 
     public async Task<ConfigurationApplyResult> ApplyAsync(GatewayConfiguration config, string sourceReason, bool dryRun, CancellationToken cancellationToken = default)
     {
+        // The lock is taken BEFORE reading registries or history: otherwise two applies can allocate the same version
+        // number, and the slower one can re-apply state that predates a revocation.
+        using var operationLock = dryRun ? null : await _lockFactory.AcquireAsync(config.OperationLockPath, _lockTimeout, cancellationToken);
+        if (operationLock is { Acquired: false })
+        {
+            return Failed(ConfigurationState.ApplyFailed, false, null, operationLock.Message ?? "Could not acquire operation lock.", Array.Empty<ValidationIssue>());
+        }
+
         IReadOnlyList<Peer> peers;
         IReadOnlyList<ProtectedResource> resources;
         IReadOnlyList<AccessPolicy> policies;
@@ -171,6 +179,12 @@ public sealed class ConfigurationLifecycleService : IConfigurationLifecycleServi
 
     public async Task<ConfigurationApplyResult> RollbackAsync(GatewayConfiguration config, int targetVersion, bool dryRun, CancellationToken cancellationToken = default)
     {
+        using var operationLock = dryRun ? null : await _lockFactory.AcquireAsync(config.OperationLockPath, _lockTimeout, cancellationToken);
+        if (operationLock is { Acquired: false })
+        {
+            return Failed(ConfigurationState.ApplyFailed, false, null, operationLock.Message ?? "Could not acquire operation lock.", Array.Empty<ValidationIssue>());
+        }
+
         ConfigurationHistory history;
         try
         {
@@ -197,7 +211,22 @@ public sealed class ConfigurationLifecycleService : IConfigurationLifecycleServi
         // Rollback deliberately uses the snapshot's OWN embedded Peer/Resource/Policy data,
         // never the live (possibly since-changed) Registries - see docs/security-model.md
         // "Rollback must not depend on mutable current Registry data".
-        return await BuildAndApplyAsync(config, target.Peers, target.Resources, target.Policies,
+        List<Peer> targetPeers;
+        List<ProtectedResource> targetResources;
+        List<AccessPolicy> targetPolicies;
+        try
+        {
+            // Snapshot data is read on demand; materialize it here so a damaged payload is reported cleanly.
+            targetPeers = target.Peers.ToList();
+            targetResources = target.Resources.ToList();
+            targetPolicies = target.Policies.ToList();
+        }
+        catch (ConfigurationHistoryCorruptException ex)
+        {
+            return Failed(ConfigurationState.ValidationFailed, dryRun, null, $"Configuration history error: {ex.Message}", Array.Empty<ValidationIssue>());
+        }
+
+        return await BuildAndApplyAsync(config, targetPeers, targetResources, targetPolicies,
             $"rollback to v{targetVersion}", rollbackTarget: targetVersion, dryRun, cancellationToken);
     }
 
@@ -277,15 +306,6 @@ public sealed class ConfigurationLifecycleService : IConfigurationLifecycleServi
                           $"{snapshot.EffectiveFirewallRuleCount} firewall rule(s)). Nothing was applied or persisted.",
                 ValidationIssues = allIssues
             };
-        }
-
-        using var operationLock = await _lockFactory.AcquireAsync(config.OperationLockPath, _lockTimeout, cancellationToken);
-        if (!operationLock.Acquired)
-        {
-            snapshot.State = ConfigurationState.ApplyFailed;
-            snapshot.FailureReason = operationLock.Message;
-            await PersistAsync(config, history, snapshot, cancellationToken);
-            return Failed(ConfigurationState.ApplyFailed, false, snapshot.Version, operationLock.Message ?? "Could not acquire operation lock.", allIssues);
         }
 
         snapshot.State = ConfigurationState.ApplyPending;
@@ -385,6 +405,23 @@ public sealed class ConfigurationLifecycleService : IConfigurationLifecycleServi
             return (false, $"Failed to write WireGuard config: {string.Join("; ", generation.ValidationIssues.Select(i => i.Message))}");
         }
 
+        // When only the peer set changed, update the running interface in place: a down/up cycle drops every
+        // client's session on each apply.
+        if (hadPreviousActive && InterfaceSettingsUnchanged(backupPath, activePath))
+        {
+            var status = await _wireGuardService.GetStatusAsync(config.WireGuard.InterfaceName, cancellationToken);
+            if (status.State == WireGuardInterfaceState.Up)
+            {
+                var sync = await _wireGuardService.SyncAsync(config.WireGuard.InterfaceName, activePath, cancellationToken);
+                if (sync.Success)
+                {
+                    return (true, "WireGuard peers synchronized without restarting the interface.");
+                }
+
+                _logger.LogWarning("wg syncconf failed (exit code {ExitCode}); falling back to an interface restart.", sync.ExitCode);
+            }
+        }
+
         var restart = await _wireGuardService.RestartAsync(config.WireGuard.InterfaceName, cancellationToken);
         if (restart.ExitCode == -1)
         {
@@ -417,6 +454,16 @@ public sealed class ConfigurationLifecycleService : IConfigurationLifecycleServi
         }
 
         return (false, $"wg-quick restart failed: {restart.StandardError.Trim()}");
+    }
+
+    /// <summary>True when the settings `wg syncconf` cannot change (address, routing) are identical.</summary>
+    private static bool InterfaceSettingsUnchanged(string previousPath, string currentPath)
+    {
+        static List<string> Settings(string path) => File.ReadLines(path)
+            .Where(l => l.StartsWith("Address", StringComparison.Ordinal) || l.StartsWith("Table", StringComparison.Ordinal))
+            .ToList();
+
+        return Settings(previousPath).SequenceEqual(Settings(currentPath), StringComparer.Ordinal);
     }
 
     private async Task PersistAsync(GatewayConfiguration config, ConfigurationHistory history, ConfigurationSnapshot snapshot, CancellationToken cancellationToken)

@@ -7,6 +7,16 @@ namespace SecureTunnel.GatewayAgent.PeerTests;
 
 public sealed class Ipv4VpnIpAllocatorTests
 {
+    [Theory]
+    [InlineData("10.250.0.0xa")]
+    [InlineData("10.250.0.010")]
+    [InlineData("10.250.10")]
+    [InlineData(" 10.250.0.10")]
+    public void TryParseIp_NonCanonicalSpelling_Rejected(string spelling)
+    {
+        Assert.False(SecureTunnel.GatewayAgent.Validation.Ipv4NetworkUtils.TryParseIp(spelling, out _));
+    }
+
     private readonly Ipv4VpnIpAllocator _allocator = new();
 
     [Fact]

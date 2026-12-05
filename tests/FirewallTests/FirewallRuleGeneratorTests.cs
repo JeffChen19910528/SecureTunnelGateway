@@ -25,7 +25,8 @@ public sealed class FirewallRuleGeneratorTests : IDisposable
         Assert.Single(result.EffectiveRules);
         Assert.Equal("10.250.0.10", result.EffectiveRules[0].PeerVpnIp);
         Assert.Equal("10.20.0.10", result.EffectiveRules[0].Destination);
-        Assert.Contains("ip saddr 10.250.0.10 ip daddr 10.20.0.10 tcp dport 443 accept", result.RenderedForReview);
+        Assert.Contains("10.250.0.10 . 10.20.0.10 . tcp . 443", result.RenderedForReview);
+        Assert.Contains("ip saddr . ip daddr . meta l4proto . th dport @allowed_flows accept", result.RenderedForReview);
     }
 
     [Theory]
@@ -110,6 +111,45 @@ public sealed class FirewallRuleGeneratorTests : IDisposable
     }
 
     [Fact]
+    public async Task GenerateAsync_RulesetReplacesTheTableAtomically_SoRevokedRulesCannotSurvive()
+    {
+        var config = TestConfigurationFactory.CreateValid();
+
+        var result = await _generator.GenerateAsync(config, Array.Empty<Peer>(), Array.Empty<ProtectedResource>(), Array.Empty<AccessPolicy>(), new FirewallGenerationOptions { DryRun = true });
+
+        var text = result.RenderedForReview.Replace("\r\n", "\n");
+        Assert.Contains("table inet securetunnel\ndelete table inet securetunnel\n", text);
+    }
+
+    [Fact]
+    public async Task GenerateAsync_AccessAndHostServicesAreBoundToTheVpnInterface()
+    {
+        var config = TestConfigurationFactory.CreateValid();
+
+        var result = await _generator.GenerateAsync(config, Array.Empty<Peer>(), Array.Empty<ProtectedResource>(), Array.Empty<AccessPolicy>(), new FirewallGenerationOptions { DryRun = true });
+
+        Assert.Contains("iifname \"wg-securetunnel\" jump securetunnel_vpn_access", result.RenderedForReview);
+        Assert.Contains("iifname \"wg-securetunnel\" jump securetunnel_vpn_input", result.RenderedForReview);
+    }
+
+    [Theory]
+    [InlineData("10.20.0.10\n}; flush ruleset")]
+    [InlineData("010.20.0.10")]
+    [InlineData("10.20.10")]
+    public async Task GenerateAsync_UnsafeStoredDestination_IsRefusedAndNeverRendered(string destination)
+    {
+        var config = TestConfigurationFactory.CreateValid();
+        var peer = MakePeer("peer-1", PeerStatus.Active, "10.250.0.10");
+        var resource = MakeResource("resource-1", destination, 443);
+        var policy = MakePolicy("rule-1", "peer-1", "resource-1", enabled: true);
+
+        var result = await _generator.GenerateAsync(config, new[] { peer }, new[] { resource }, new[] { policy }, new FirewallGenerationOptions { DryRun = true });
+
+        Assert.False(result.Success);
+        Assert.Empty(result.RenderedForReview);
+    }
+
+    [Fact]
     public async Task GenerateAsync_NeverProducesAnAllowAllRule()
     {
         var config = TestConfigurationFactory.CreateValid();
@@ -162,7 +202,7 @@ public sealed class FirewallRuleGeneratorTests : IDisposable
 
         var result = await _generator.GenerateAsync(config, new[] { peer }, new[] { resource }, new[] { policy }, new FirewallGenerationOptions { DryRun = true });
 
-        Assert.Contains("udp dport 53 accept", result.RenderedForReview);
+        Assert.Contains("10.250.0.10 . 10.20.0.10 . udp . 53", result.RenderedForReview);
     }
 
     [Fact]

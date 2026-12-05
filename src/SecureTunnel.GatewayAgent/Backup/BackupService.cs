@@ -203,7 +203,7 @@ public sealed class BackupService : IBackupService
         {
             foreach (var (name, content) in extracted)
             {
-                if (!targets.TryGetValue(name, out var targetPath))
+                if (!targets.TryGetValue(name, out var targetPath) && !TryGetPayloadTarget(config, name, out targetPath))
                 {
                     _logger.LogWarning("Backup contains unrecognized entry '{Name}'; skipping it.", name);
                     continue;
@@ -221,14 +221,7 @@ public sealed class BackupService : IBackupService
                     File.Copy(targetPath, targetPath + backupSuffix, overwrite: true);
                 }
 
-                var tempPath = targetPath + $".tmp-{Guid.NewGuid():N}";
-                await File.WriteAllBytesAsync(tempPath, content, cancellationToken);
-                File.Move(tempPath, targetPath, overwrite: true);
-
-                if (!OperatingSystem.IsWindows() && (name.StartsWith("keys/", StringComparison.Ordinal) || name.EndsWith(".json", StringComparison.Ordinal)))
-                {
-                    File.SetUnixFileMode(targetPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-                }
+                await Security.SecureFile.WriteAllBytesAsync(targetPath, content, cancellationToken);
 
                 restored.Add(name);
             }
@@ -264,7 +257,36 @@ public sealed class BackupService : IBackupService
     private static Dictionary<string, string> CollectExistingFiles(GatewayConfiguration config, string configPath)
     {
         var candidates = CollectTargetPaths(config, configPath);
+        var payloads = Lifecycle.JsonFileConfigurationHistoryRepository.PayloadDirectory(config.ConfigurationHistoryPath);
+        if (Directory.Exists(payloads))
+        {
+            foreach (var file in Directory.EnumerateFiles(payloads, "*.json"))
+            {
+                var name = PayloadEntryPrefix + Path.GetFileName(file);
+                if (TryGetPayloadTarget(config, name, out _))
+                {
+                    candidates[name] = file;
+                }
+            }
+        }
+
         return candidates.Where(kv => File.Exists(kv.Value)).ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal);
+    }
+
+    private const string PayloadEntryPrefix = "config-history.d/";
+    private const long MaxExtractedBytes = 512L * 1024 * 1024;
+
+    /// <summary>History payload entries are accepted only in their exact "&lt;sha256&gt;.json" form, so the name cannot traverse.</summary>
+    private static bool TryGetPayloadTarget(GatewayConfiguration config, string name, out string targetPath)
+    {
+        targetPath = string.Empty;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"^config-history\.d/[0-9a-f]{64}\.json\z"))
+        {
+            return false;
+        }
+
+        targetPath = Path.Combine(Lifecycle.JsonFileConfigurationHistoryRepository.PayloadDirectory(config.ConfigurationHistoryPath), name[PayloadEntryPrefix.Length..]);
+        return true;
     }
 
     /// <summary>Archive-relative name -> current on-disk path, based on the CURRENT gateway.yaml (used both to decide what to include and where to restore).</summary>
@@ -292,7 +314,8 @@ public sealed class BackupService : IBackupService
 
     private static async Task WriteArchiveAsync(string path, BackupManifest manifest, IReadOnlyDictionary<string, byte[]> files, CancellationToken cancellationToken)
     {
-        await using var fileStream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        // Contains the server private key: owner-only from the moment it exists.
+        await using var fileStream = new FileStream(path, Security.SecureFile.CreateNewOptions());
         await using var gzip = new GZipStream(fileStream, CompressionLevel.Optimal);
         await using var tarWriter = new TarWriter(gzip, TarEntryFormat.Pax, leaveOpen: false);
 
@@ -329,11 +352,18 @@ public sealed class BackupService : IBackupService
         BackupManifest? manifest = null;
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
 
+        long extractedBytes = 0;
         while (await tarReader.GetNextEntryAsync(cancellationToken: cancellationToken) is { } entry)
         {
             if (entry.EntryType != TarEntryType.RegularFile || entry.DataStream is null)
             {
                 continue;
+            }
+
+            extractedBytes += entry.Length;
+            if (extractedBytes > MaxExtractedBytes)
+            {
+                throw new InvalidDataException("Archive expands beyond the supported size.");
             }
 
             using var buffer = new MemoryStream();

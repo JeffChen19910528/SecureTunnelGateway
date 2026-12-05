@@ -41,7 +41,7 @@ public sealed class DryRunSystemCommandExecutor : ISystemCommandExecutor
         var isMutating = request.Command switch
         {
             "wg-quick" => request.Arguments.Count > 0 && request.Arguments[0] is "up" or "down",
-            "wg" => request.Arguments.Count > 0 && request.Arguments[0] is "genkey" or "pubkey" or "set",
+            "wg" => request.Arguments.Count > 0 && request.Arguments[0] is "genkey" or "pubkey" or "set" or "setconf" or "addconf" or "syncconf",
             "nft" => request.Arguments.Count > 0 && request.Arguments[0] is "-f" or "delete",
             _ => false
         };

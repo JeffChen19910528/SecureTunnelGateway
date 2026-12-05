@@ -22,6 +22,7 @@ public sealed class WireGuardConfigGenerator : IWireGuardConfigGenerator
         // configuration that would fail SecureTunnel's own safety checks.
         var validation = _validator.Validate(configuration);
         ValidatePeerSet(effectivePeers, validation);
+        ValidateRenderedFields(effectivePeers, validation);
         var rendered = Render(configuration, effectivePeers, redactPrivateKey: true);
 
         if (!validation.IsValid)
@@ -68,20 +69,10 @@ public sealed class WireGuardConfigGenerator : IWireGuardConfigGenerator
 
         try
         {
-            var directory = Path.GetDirectoryName(outputPath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
             var fullContent = Render(configuration, effectivePeers, redactPrivateKey: false);
-            await File.WriteAllTextAsync(outputPath, fullContent, cancellationToken);
+            await Security.SecureFile.WriteAllTextAsync(outputPath, fullContent, cancellationToken);
 
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(outputPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
-            else
+            if (OperatingSystem.IsWindows())
             {
                 _logger.LogWarning("Running on Windows: cannot set Unix owner-only permissions on {Path}.", outputPath);
             }
@@ -137,6 +128,12 @@ public sealed class WireGuardConfigGenerator : IWireGuardConfigGenerator
         sb.AppendLine(privateKeyLine);
 
         sb.AppendLine($"SaveConfig = {(config.WireGuard.SaveConfig ? "true" : "false")}");
+        if (AllPeersInsideVpnNetwork(config, peers))
+        {
+            // The interface address already routes the whole VPN network; without this, wg-quick runs one
+            // `ip route` lookup per peer on every start.
+            sb.AppendLine("Table = off");
+        }
 
         if (peers.Count == 0)
         {
@@ -194,6 +191,29 @@ public sealed class WireGuardConfigGenerator : IWireGuardConfigGenerator
             }
         }
     }
+
+    /// <summary>
+    /// A newline smuggled into a registry value (hand edit, restore, rollback) would add arbitrary wg-quick
+    /// directives such as PostUp, which run as root.
+    /// </summary>
+    private static void ValidateRenderedFields(IReadOnlyList<Peer> peers, ValidationResult validation)
+    {
+        foreach (var peer in peers)
+        {
+            var textOk = !new[] { peer.PeerId, peer.Name, peer.PublicKey }.Concat(peer.AllowedIps)
+                .Any(v => v is null || v.Any(char.IsControl));
+            if (!textOk || !peer.AllowedIps.All(a => Ipv4NetworkUtils.TryParseCidr(a, out _, out _)))
+            {
+                validation.AddError("peers", "A peer record contains control characters or a malformed AllowedIPs entry; refusing to write the WireGuard configuration.");
+            }
+        }
+    }
+
+    private static bool AllPeersInsideVpnNetwork(GatewayConfiguration config, IReadOnlyList<Peer> peers) =>
+        Ipv4NetworkUtils.TryParseCidr(config.Network.VpnCidr, out var network, out var prefix) &&
+        peers.All(p => p.AllowedIps.All(a =>
+            Ipv4NetworkUtils.TryParseCidr(a, out var address, out var length) &&
+            length >= prefix && Ipv4NetworkUtils.IsAddressInCidr(address, network, prefix)));
 
     private static string ReadPrivateKeyOrThrow(string privateKeyPath)
     {

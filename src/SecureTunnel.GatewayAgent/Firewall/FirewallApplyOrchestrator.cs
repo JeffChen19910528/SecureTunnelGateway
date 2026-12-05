@@ -54,12 +54,7 @@ public sealed class FirewallApplyOrchestrator : IFirewallApplyOrchestrator
         // Step 2: write the candidate to a scratch path (never the active path yet).
         try
         {
-            var directory = Path.GetDirectoryName(candidatePath);
-            if (!string.IsNullOrEmpty(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-            await File.WriteAllTextAsync(candidatePath, generation.RenderedForReview, cancellationToken);
+            await Security.SecureFile.WriteAllTextAsync(candidatePath, generation.RenderedForReview, cancellationToken);
         }
         catch (Exception ex)
         {

@@ -31,6 +31,8 @@ public sealed class PolicyService : IPolicyService
 
     public async Task<PolicyOperationResult> AddAsync(GatewayConfiguration config, string peerId, string resourceId, string? description, bool dryRun, CancellationToken cancellationToken = default)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.PolicyStorePath, cancellationToken);
+
         var policy = new AccessPolicy
         {
             RuleId = $"rule-{Guid.NewGuid():N}"[..13],
@@ -105,6 +107,8 @@ public sealed class PolicyService : IPolicyService
 
     public async Task<PolicyOperationResult> RemoveAsync(GatewayConfiguration config, string ruleId, bool dryRun, CancellationToken cancellationToken = default)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.PolicyStorePath, cancellationToken);
+
         List<AccessPolicy> policies;
         try
         {
@@ -142,6 +146,8 @@ public sealed class PolicyService : IPolicyService
 
     private async Task<PolicyOperationResult> SetEnabledAsync(GatewayConfiguration config, string ruleId, bool enabled, bool dryRun, CancellationToken cancellationToken)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.PolicyStorePath, cancellationToken);
+
         List<AccessPolicy> policies;
         try
         {

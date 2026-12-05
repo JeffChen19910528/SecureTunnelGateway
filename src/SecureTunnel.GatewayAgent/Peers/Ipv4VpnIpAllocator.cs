@@ -37,7 +37,7 @@ public sealed class Ipv4VpnIpAllocator : IVpnIpAllocator
                 return Fail($"'{requestedIp}' cannot be allocated: {reason}");
             }
 
-            if (IsOccupied(existingPeers, requestedIp, excludePeerId))
+            if (OccupiedAddresses(existingPeers, excludePeerId).Contains(requested))
             {
                 return Fail($"'{requestedIp}' is already assigned to another peer.");
             }
@@ -45,16 +45,13 @@ public sealed class Ipv4VpnIpAllocator : IVpnIpAllocator
             return new VpnIpAllocationResult { Success = true, AllocatedIp = requestedIp, Message = $"Reserved '{requestedIp}'." };
         }
 
-        for (var candidate = poolStart; candidate <= poolEnd; candidate++)
+        var taken = OccupiedAddresses(existingPeers, excludePeerId);
+        for (ulong next = poolStart; next <= poolEnd; next++)
         {
-            if (!IsAllowedCandidate(config, candidate, out _))
+            var candidate = (uint)next;
+            if (!taken.Contains(candidate) && IsAllowedCandidate(config, candidate, out _))
             {
-                continue;
-            }
-
-            var candidateStr = ToIpString(candidate);
-            if (!IsOccupied(existingPeers, candidateStr, excludePeerId))
-            {
+                var candidateStr = ToIpString(candidate);
                 return new VpnIpAllocationResult { Success = true, AllocatedIp = candidateStr, Message = $"Allocated '{candidateStr}'." };
             }
         }
@@ -69,7 +66,7 @@ public sealed class Ipv4VpnIpAllocator : IVpnIpAllocator
             return false;
         }
 
-        return IsAllowedCandidate(config, address, out _) && !IsOccupied(existingPeers, ip, excludePeerId);
+        return IsAllowedCandidate(config, address, out _) && !OccupiedAddresses(existingPeers, excludePeerId).Contains(address);
     }
 
     private static bool IsAllowedCandidate(GatewayConfiguration config, uint candidate, out string reason)
@@ -100,11 +97,26 @@ public sealed class Ipv4VpnIpAllocator : IVpnIpAllocator
         return true;
     }
 
-    private static bool IsOccupied(IReadOnlyCollection<Peer> existingPeers, string ip, string? excludePeerId) =>
-        existingPeers.Any(p =>
-            !string.Equals(p.PeerId, excludePeerId, StringComparison.Ordinal) &&
-            OccupyingStatuses.Contains(p.Status) &&
-            string.Equals(p.AssignedVpnIp, ip, StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Numeric set of addresses in use. Existing records are parsed leniently on purpose, so a record saved in a
+    /// non-canonical spelling by an earlier release still blocks its address.
+    /// </summary>
+    private static HashSet<uint> OccupiedAddresses(IReadOnlyCollection<Peer> existingPeers, string? excludePeerId)
+    {
+        var occupied = new HashSet<uint>(existingPeers.Count);
+        foreach (var peer in existingPeers)
+        {
+            if (!string.Equals(peer.PeerId, excludePeerId, StringComparison.Ordinal) &&
+                OccupyingStatuses.Contains(peer.Status) &&
+                System.Net.IPAddress.TryParse(peer.AssignedVpnIp, out var ip) &&
+                ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                occupied.Add(System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(ip.GetAddressBytes()));
+            }
+        }
+
+        return occupied;
+    }
 
     private static string ToIpString(uint value) =>
         $"{(value >> 24) & 0xFF}.{(value >> 16) & 0xFF}.{(value >> 8) & 0xFF}.{value & 0xFF}";

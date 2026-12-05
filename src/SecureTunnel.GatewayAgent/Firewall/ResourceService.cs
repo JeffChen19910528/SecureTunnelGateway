@@ -28,6 +28,8 @@ public sealed class ResourceService : IResourceService
         GatewayConfiguration config, string name, string destination, Protocol protocol, int port, int? portEnd,
         string? description, bool dryRun, CancellationToken cancellationToken = default)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.ResourceStorePath, cancellationToken);
+
         var resource = new ProtectedResource
         {
             ResourceId = $"resource-{Guid.NewGuid():N}"[..17],
@@ -94,6 +96,8 @@ public sealed class ResourceService : IResourceService
 
     public async Task<ResourceOperationResult> RemoveAsync(GatewayConfiguration config, string resourceId, bool dryRun, CancellationToken cancellationToken = default)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.ResourceStorePath, cancellationToken);
+
         List<ProtectedResource> resources;
         try
         {
@@ -131,6 +135,8 @@ public sealed class ResourceService : IResourceService
 
     private async Task<ResourceOperationResult> SetEnabledAsync(GatewayConfiguration config, string resourceId, bool enabled, bool dryRun, CancellationToken cancellationToken)
     {
+        using var registryLock = dryRun ? null : await Lifecycle.RegistryLock.AcquireAsync(config.ResourceStorePath, cancellationToken);
+
         List<ProtectedResource> resources;
         try
         {
