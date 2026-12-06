@@ -47,6 +47,13 @@ ProtectKernelTunables=false
 ProtectControlGroups=true
 RestrictSUIDSGID=true
 LockPersonality=true
+# Low-risk additions that do not affect wg-quick / nft / ip (netlink access is deliberately NOT restricted,
+# and MemoryDenyWriteExecute is deliberately NOT set because the .NET JIT needs writable+executable memory).
+UMask=0077
+ProtectClock=true
+ProtectHostname=true
+RestrictRealtime=true
+SystemCallArchitectures=native
 
 # Explicit read-write access to exactly the directories this Gateway Agent writes to -
 # everything else under ProtectSystem=strict is read-only.

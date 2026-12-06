@@ -100,7 +100,18 @@ public sealed class JsonFilePeerRepository : IPeerRepository
         var tempPath = storePath + $".tmp-{Guid.NewGuid():N}";
         var json = JsonSerializer.Serialize(peers, SerializerOptions);
 
-        await File.WriteAllTextAsync(tempPath, json, cancellationToken);
+        var tempOptions = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            // 0600 from creation: no window where the temp file is readable by other users.
+            tempOptions.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        await using (var tempStream = new FileStream(tempPath, tempOptions))
+        await using (var writer = new StreamWriter(tempStream, new System.Text.UTF8Encoding(false)))
+        {
+            await writer.WriteAsync(json.AsMemory(), cancellationToken);
+        }
 
         try
         {

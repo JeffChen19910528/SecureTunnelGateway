@@ -67,18 +67,24 @@ public sealed class SystemCommandExecutor : ISystemCommandExecutor
             process.StandardInput.Close();
         }
 
-        var stdoutTask = process.StandardOutput.ReadToEndAsync(linkedCts.Token);
-        var stderrTask = process.StandardError.ReadToEndAsync(linkedCts.Token);
+        var stdoutTask = ReadBoundedAsync(process.StandardOutput, linkedCts.Token);
+        var stderrTask = ReadBoundedAsync(process.StandardError, linkedCts.Token);
 
         bool timedOut = false;
         try
         {
             await process.WaitForExitAsync(linkedCts.Token);
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
-            timedOut = true;
+            // Timeout OR caller cancellation: never leave the child running.
             TryKill(process);
+            if (!timeoutCts.IsCancellationRequested)
+            {
+                throw;
+            }
+
+            timedOut = true;
         }
 
         string stdout, stderr;
@@ -111,6 +117,26 @@ public sealed class SystemCommandExecutor : ISystemCommandExecutor
             StandardError = stderr,
             TimedOut = timedOut
         };
+    }
+
+    /// <summary>Upper bound on captured output per stream; a runaway child cannot exhaust agent memory.</summary>
+    private const int MaxCapturedChars = 1024 * 1024;
+
+    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken cancellationToken)
+    {
+        var sb = new System.Text.StringBuilder();
+        var buffer = new char[8192];
+        int read;
+        while ((read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken)) > 0)
+        {
+            // Keep draining (so the child never blocks on a full pipe) but stop storing past the cap.
+            if (sb.Length < MaxCapturedChars)
+            {
+                sb.Append(buffer, 0, Math.Min(read, MaxCapturedChars - sb.Length));
+            }
+        }
+
+        return sb.ToString();
     }
 
     private void TryKill(Process process)

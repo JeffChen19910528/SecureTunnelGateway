@@ -183,6 +183,43 @@ public sealed class Ipv4VpnIpAllocatorTests
         Assert.False(available);
     }
 
+    [Fact]
+    public void Allocate_PoolEndingAtMaxAddress_TerminatesInsteadOfWrapping()
+    {
+        var config = TestConfigurationFactory.CreateValid();
+        config.Network.VpnCidr = "255.255.255.0/24";
+        config.Network.GatewayVpnAddress = "255.255.255.1";
+        config.Network.ClientAddressPoolStart = "255.255.255.250";
+        config.Network.ClientAddressPoolEnd = "255.255.255.255";
+        var existing = new[] { MakePeer("255.255.255.250", PeerStatus.Active), MakePeer("255.255.255.251", PeerStatus.Active),
+                               MakePeer("255.255.255.252", PeerStatus.Active), MakePeer("255.255.255.253", PeerStatus.Active),
+                               MakePeer("255.255.255.254", PeerStatus.Active) };
+
+        // Only .255 (broadcast) remains -> must fail, not loop forever. Run on a worker so a regression
+        // fails the test instead of hanging the run.
+        var task = Task.Run(() => _allocator.Allocate(config, existing));
+        Assert.True(task.Wait(TimeSpan.FromSeconds(10)), "allocator did not terminate (uint wrap-around)");
+        Assert.False(task.Result.Success);
+    }
+
+    [Fact]
+    public void Allocate_LargePoolManyPeers_IsLinearNotQuadratic()
+    {
+        var config = TestConfigurationFactory.CreateValid();
+        config.Network.VpnCidr = "10.0.0.0/16";
+        config.Network.GatewayVpnAddress = "10.0.0.1";
+        config.Network.ClientAddressPoolStart = "10.0.0.2";
+        config.Network.ClientAddressPoolEnd = "10.0.255.254";
+        var peers = Enumerable.Range(2, 20000).Select(i => MakePeer($"10.0.{i / 256}.{i % 256}", PeerStatus.Active)).ToList();
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var result = _allocator.Allocate(config, peers);
+        sw.Stop();
+
+        Assert.True(result.Success);
+        Assert.True(sw.ElapsedMilliseconds < 1000, $"allocation took {sw.ElapsedMilliseconds} ms");
+    }
+
     private static Peer MakePeer(string ip, PeerStatus status, string? peerId = null) => new()
     {
         PeerId = peerId ?? $"peer-{Guid.NewGuid():N}"[..12],

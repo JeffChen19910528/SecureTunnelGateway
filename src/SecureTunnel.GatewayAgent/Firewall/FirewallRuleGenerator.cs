@@ -78,12 +78,7 @@ public sealed class FirewallRuleGenerator : IFirewallRuleGenerator
                 Directory.CreateDirectory(directory);
             }
 
-            File.WriteAllText(outputPath, rendered);
-
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(outputPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            }
+            WriteOwnerOnly(outputPath, rendered);
         }
         catch (Exception ex)
         {
@@ -150,7 +145,7 @@ public sealed class FirewallRuleGenerator : IFirewallRuleGenerator
                 continue; // unknown or disabled resource: excluded, not an error
             }
 
-            rules.Add(new EffectiveAccessRule(policy.RuleId, peer.PeerId, peer.AssignedVpnIp, resource.ResourceId, resource.Destination, resource.Protocol, resource.Port, resource.PortEnd));
+            rules.Add(new EffectiveAccessRule(policy.RuleId, peer.PeerId, peer.AssignedVpnIp, resource.ResourceId, resource.Destination.Trim(), resource.Protocol, resource.Port, resource.PortEnd));
         }
 
         // Deterministic order: never depend on registry file order or dictionary iteration order.
@@ -211,7 +206,7 @@ public sealed class FirewallRuleGenerator : IFirewallRuleGenerator
         {
             foreach (var rule in rules)
             {
-                sb.AppendLine($"        # peer:{rule.PeerId} -> resource:{rule.ResourceId} (rule:{rule.RuleId})");
+                sb.AppendLine($"        # peer:{SanitizeForComment(rule.PeerId)} -> resource:{SanitizeForComment(rule.ResourceId)} (rule:{SanitizeForComment(rule.RuleId)})");
                 sb.AppendLine($"        {RenderMatch(rule)} accept");
             }
         }
@@ -240,6 +235,39 @@ public sealed class FirewallRuleGenerator : IFirewallRuleGenerator
 
         sb.AppendLine("    }");
         sb.AppendLine("}");
+
+        return sb.ToString();
+    }
+
+    private static void WriteOwnerOnly(string path, string content)
+    {
+        // Create with 0600 from the first byte, rather than writing with the default umask and chmod-ing
+        // afterwards (which leaves a window where the file is world-readable).
+        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+        {
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        }
+
+        using var stream = new FileStream(path, options);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+        writer.Write(content);
+    }
+
+    /// <summary>
+    /// IDs come from hand-editable JSON registries and are written into nft comment lines. A newline
+    /// in an ID would end the comment and let the remainder be parsed as nft statements (rule
+    /// injection), so only a conservative allow-list of characters is ever emitted.
+    /// </summary>
+    internal static string SanitizeForComment(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return "_";
+        var sb = new StringBuilder(Math.Min(value.Length, 64));
+        foreach (var c in value)
+        {
+            if (sb.Length >= 64) break;
+            sb.Append(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_');
+        }
 
         return sb.ToString();
     }
